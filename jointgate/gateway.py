@@ -4,7 +4,7 @@ import time
 
 from . import ledger, monitor, review
 from .control import approvals, calendar, directory, intake, renewal, tickets
-from .execution import broker, lifecycle, oversight, receipt
+from .execution import broker, lifecycle, oversight, receipt, suspension
 from .network import frames
 from .store import business_time, savepoint
 from .values import Refusal, digest, json_bytes, json_value, object_value, refuse
@@ -13,12 +13,15 @@ LOOKUP = {
     "windows": calendar.listing, "grant-state": approvals.view,
     "job-state": broker.status, "job-list": broker.listing, "job-result": broker.result,
     "alerts": oversight.listing, "grants": intake.board, "job-receipt": receipt.issue,
+    "scope-state": suspension.state_view,
 }
 MUTATE = {
     "open-window": calendar.open_window, "cancel-window": calendar.cancel,
     "request-grant": approvals.submit, "review-grant": approvals.review, "stop-grant": approvals.stop,
     "issue-ticket": tickets.issue, "reserve-job": broker.admission, "cancel-job": lifecycle.abort,
     "assign-alert": oversight.assign, "resolve-alert": oversight.resolve,
+    "open-diagnosis": suspension.open_permit, "run-diagnosis": suspension.run_check,
+    "recover-scope": suspension.recover,
 }
 ACTIONS = LOOKUP | MUTATE
 LOCAL_READ = frozenset({"events", "statement", "verify-statement", "inspect", "console", "trace-job", "verify-receipt", "clients", "credential-history"})

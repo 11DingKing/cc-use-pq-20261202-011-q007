@@ -46,6 +46,7 @@ def complete_review(db, events, journal):
         "tickets": authorities.credentials(db, events, journal),
         "operations": operations.jobs(db, events),
         "alerts": operations.alerts(db, events),
+        "suspensions": operations.suspensions(db, events),
         "requests": operations.references(db, events),
         "coverage": remaining(db, events),
     }
@@ -70,6 +71,7 @@ def inspect(db, journal):
             if len(details) == MAX_REPORT:
                 break
     counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-              for table in ("orgs", "peers", "replacements", "benches", "slots", "requests", "tickets", "jobs", "attempts", "alerts")}
+              for table in ("orgs", "peers", "replacements", "benches", "slots", "requests", "tickets", "jobs",
+                            "attempts", "alerts", "suspensions", "scope_failures", "diagnosis_permits", "diagnostics")}
     return {"ok": sqlite_ok and references and history["ok"] and not details,
             "sqlite": sqlite_ok, "references": references, "history": history, "findings": details, "counts": counts}

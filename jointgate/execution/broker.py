@@ -2,7 +2,7 @@
 
 from ..control import approvals, directory, limits, tickets
 from ..values import choice, cursor, digest, ident, json_bytes, json_value, object_value, refuse
-from . import lifecycle, models
+from . import lifecycle, models, suspension
 
 
 def public(row):
@@ -22,6 +22,9 @@ def admission(db, peer, now, raw, journal):
         if (grant["code"], fingerprint) != (old["grant_code"], old["args_hash"]):
             refuse("call_conflict", "请求标识已绑定其他办理或输入")
         return public(old) | {"repeated": True}
+    # 局部暂停只拦截受影响范围的新办件；同台其他操作仍可照常办理。
+    if suspension.admission_blocked(db, grant["bench"], grant["operation"]) is not None:
+        refuse("scope_suspended", "该联调台的此类合成操作正在暂停，新办件暂不受理")
     charge, = db.execute("SELECT count(*) FROM jobs WHERE grant_code=?", (grant["code"],)).fetchone()
     if charge >= grant["quota"]:
         refuse("quota", "已用完该联调申请确认的额度")

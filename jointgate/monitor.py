@@ -8,7 +8,7 @@ from .values import ident, integer, json_value, object_value
 def queue_for(db, bench, at):
     candidates = db.execute("SELECT * FROM jobs WHERE bench=? AND state IN ('reserved','working') ORDER BY number",
                             (bench["code"],)).fetchall()
-    result = {"working": 0, "waiting": 0, "needs_sweep": 0, "requeues_after_sweep": 0}
+    result = {"working": 0, "waiting": 0, "needs_sweep": 0, "requeues_after_sweep": 0, "suspended": 0}
     until = []
     for one in candidates:
         grant = approvals.request(db, one["grant_code"])
@@ -25,6 +25,15 @@ def queue_for(db, bench, at):
         else:
             result["waiting"] += 1
             until.append(one["deadline"])
+    result["suspended"] = db.execute(
+        "SELECT count(*) FROM jobs WHERE bench=? AND state='suspended'", (bench["code"],)
+    ).fetchone()[0]
+    result["suspended_scopes"] = [
+        dict(row) for row in db.execute(
+            "SELECT operation,round,opened FROM suspensions WHERE bench=? AND recovered IS NULL ORDER BY round",
+            (bench["code"],),
+        ).fetchall()
+    ]
     capacity = bench["parallel"] if bench["active"] and bench["org_active"] else 0
     occupied = result["working"] + result["waiting"] + result["requeues_after_sweep"]
     result["available_after_sweep"] = max(0, capacity - occupied)
@@ -77,6 +86,11 @@ def trace(db, raw):
     receipt = db.execute("SELECT nonce,issued,until,fingerprint FROM tickets WHERE nonce=?", (job["ticket"],)).fetchone()
     alerts = db.execute("SELECT ordinal,reason,opened,assigned,resolved FROM alerts WHERE job=? ORDER BY ordinal",
                         (job["number"],)).fetchall()
+    scope = db.execute(
+        "SELECT round,bench,operation,opened,recovered FROM suspensions WHERE bench=? AND operation=? ORDER BY round",
+        (job["bench"], job["operation"]),
+    ).fetchall()
     return {"job": broker.public(job), "input_hash": job["args_hash"], "ticket": dict(receipt),
             "attempts": [dict(row) for row in attempts], "alerts": [dict(row) for row in alerts],
+            "suspensions": [dict(row) for row in scope],
             "events": [dict(row) | {"facts": json_value(row["facts"])} for row in operations]}

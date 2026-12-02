@@ -8,7 +8,7 @@ import stat
 
 from .values import refuse, stamp
 
-SCHEMA_VERSION = 4601
+SCHEMA_VERSION = 4701
 SCHEMA = (
     """CREATE TABLE meta(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
        INSERT INTO meta VALUES('clock',0);""",
@@ -71,6 +71,28 @@ SCHEMA = (
        opened INTEGER NOT NULL, assigned TEXT REFERENCES peers(code), resolution TEXT, resolved INTEGER,
        UNIQUE(job,reason)
     );""",
+    """CREATE TABLE suspensions(
+       round INTEGER PRIMARY KEY, bench TEXT NOT NULL REFERENCES benches(code),
+       operation TEXT NOT NULL, opened INTEGER NOT NULL, trigger_job INTEGER NOT NULL REFERENCES jobs(number),
+       recovered INTEGER, approver TEXT REFERENCES peers(code), note TEXT,
+       UNIQUE(bench,operation,opened)
+    );""",
+    """CREATE TABLE scope_failures(
+       job INTEGER PRIMARY KEY REFERENCES jobs(number), bench TEXT NOT NULL, operation TEXT NOT NULL,
+       round INTEGER REFERENCES suspensions(round), seen INTEGER NOT NULL
+    );""",
+    """CREATE TABLE diagnosis_permits(
+       nonce TEXT PRIMARY KEY, round INTEGER NOT NULL REFERENCES suspensions(round),
+       peer TEXT NOT NULL REFERENCES peers(code), opened INTEGER NOT NULL, until INTEGER NOT NULL,
+       closed INTEGER, check_kind TEXT NOT NULL
+    );""",
+    """CREATE TABLE diagnostics(
+       ordinal INTEGER PRIMARY KEY, round INTEGER NOT NULL REFERENCES suspensions(round),
+       permit TEXT NOT NULL REFERENCES diagnosis_permits(nonce),
+       peer TEXT NOT NULL REFERENCES peers(code), kind TEXT NOT NULL,
+       passed INTEGER NOT NULL, at INTEGER NOT NULL, output BLOB NOT NULL,
+       UNIQUE(permit)
+    );""",
     """CREATE TABLE journal(
        ordinal INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
        kind TEXT NOT NULL, subject TEXT NOT NULL, facts BLOB NOT NULL,
@@ -88,7 +110,10 @@ SCHEMA = (
        CREATE INDEX jobs_work ON jobs(state,deadline,number);
        CREATE INDEX jobs_bench ON jobs(bench,state);
        CREATE INDEX journal_subject ON journal(subject,ordinal);
-       CREATE INDEX tickets_grant ON tickets(grant_code,issued);""",
+       CREATE INDEX tickets_grant ON tickets(grant_code,issued);
+       CREATE INDEX scope_failures_lookup ON scope_failures(bench,operation,seen);
+       CREATE INDEX suspensions_scope ON suspensions(bench,operation,recovered);
+       CREATE INDEX diagnostics_round ON diagnostics(round,ordinal);""",
     """CREATE TRIGGER journal_no_edit BEFORE UPDATE ON journal BEGIN
        SELECT RAISE(ABORT,'journal is append only'); END;""",
     """CREATE TRIGGER journal_no_drop BEFORE DELETE ON journal BEGIN

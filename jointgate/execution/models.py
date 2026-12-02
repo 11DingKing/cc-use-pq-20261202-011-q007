@@ -2,6 +2,11 @@
 
 from ..values import choice, digest, integer, object_value, refuse, unique
 
+# 安全复核诊断只允许运行这一约定的合成自检，不接受外部目标或自由参数。
+SELF_CHECK = "scope-self-check"
+SELF_CHECK_KINDS = {"sample-cell": ("synthetic-readback",),
+                    "cycle-model": ("synthetic-readback",)}
+
 CAPABILITIES = {
     "sample-cell": frozenset({"read-sensors", "compare-batch"}),
     "cycle-model": frozenset({"estimate-cycle", "check-capacity"}),
@@ -120,3 +125,26 @@ def evaluate(adapter, operation, raw):
     args = normalize(adapter, operation, raw)
     return {"simulation": adapter, "operation": operation, "input_hash": digest(args),
             "output": RUNNERS[operation](args)}
+
+
+def self_check_kwargs(adapter):
+    """约定自检使用的固定内置样本，参数不来自请求正文。"""
+    if adapter == "sample-cell":
+        return {"operation": "read-sensors",
+                "args": {"channels": ["temperature", "voltage"], "samples": 4}}
+    return {"operation": "estimate-cycle",
+            "args": {"steps": [{"cell": "packing", "units": 10}, {"cell": "inspection", "units": 6}],
+                     "repetitions": 2}}
+
+
+def self_check(adapter, kind):
+    """重放内置合成模型并核对结果摘要；只有内置样本，没有外部设备。"""
+    if kind not in SELF_CHECK_KINDS.get(adapter, ()):
+        refuse("diagnosis", "该范围没有约定的合成自检")
+    plan = self_check_kwargs(adapter)
+    expected = evaluate(adapter, plan["operation"], plan["args"])
+    replayed = evaluate(adapter, plan["operation"], plan["args"])
+    passed = replayed == expected
+    return {"simulation": adapter, "kind": kind, "plan": plan,
+            "input_hash": expected["input_hash"], "result_hash": digest(expected),
+            "output": replayed["output"], "passed": passed}

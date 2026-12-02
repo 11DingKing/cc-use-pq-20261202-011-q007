@@ -4,11 +4,13 @@ import secrets
 
 from ..control import approvals, limits
 from ..values import digest, hexadecimal, ident, integer, json_bytes, json_value, object_value, refuse
-from . import models
+from . import models, suspension
 
 CLAIM_SECONDS = 15
 MAX_ATTEMPTS = 3
 ACTIVE = ("reserved", "working")
+# 暂停态不是终态：恢复后仍可被裁定为继续排队或失效重申请。
+SUSPENDED = ("suspended",)
 TERMINAL = ("done", "stopped", "expired", "failed")
 
 
@@ -48,10 +50,23 @@ def transition(db, journal, now, slot, state, reason, actor="scheduler"):
     if state == "failed":
         db.execute("INSERT OR IGNORE INTO alerts(job,reason,opened) VALUES(?,?,?)",
                    (slot["number"], reason, now))
+        refreshed = row(db, slot["number"])
+        suspension.record_failure(db, journal, now, refreshed)
+
+
+def resume(db, journal, now, slot):
+    """恢复审批后把暂停占位工单放回排队，不增加执行代次也不改变原截止时刻。"""
+    if slot["state"] != "suspended":
+        refuse("integrity", "只有暂停占位的工单可以恢复排队")
+    db.execute("UPDATE jobs SET state='reserved',changed=?,failure=NULL WHERE number=?",
+               (now, slot["number"]))
+    journal.record(db, now, "scheduler", "job-transition", str(slot["number"]),
+                   {"grant": slot["grant_code"], "from": "suspended", "to": "reserved",
+                    "reason": "scope_resumed", "attempts": slot["attempts"]})
 
 
 def reap(db, now, journal):
-    stats = {"stopped": 0, "expired": 0, "requeued": 0, "failed": 0}
+    stats = {"stopped": 0, "expired": 0, "requeued": 0, "failed": 0, "suspended": 0}
     active = db.execute("SELECT * FROM jobs WHERE state IN ('reserved','working') ORDER BY number").fetchall()
     grants = {}
     for slot in active:
@@ -64,6 +79,9 @@ def reap(db, now, journal):
             transition(db, journal, now, slot, state, reason)
             stats[state] += 1
         elif slot["state"] == "working" and slot["claim_until"] <= now:
+            # 围栏失联：范围已暂停时不重领，统一交给暂停生效处置（计入 held 事件）。
+            if suspension.admission_blocked(db, slot["bench"], slot["operation"]) is not None:
+                continue
             state = "reserved" if slot["attempts"] < MAX_ATTEMPTS else "failed"
             transition(db, journal, now, slot, state, "claim_expired")
             stats["requeued" if state == "reserved" else state] += 1
@@ -73,10 +91,13 @@ def reap(db, now, journal):
 def claim(db, now, raw, journal):
     object_value(raw, ("worker",), ("bench",))
     worker = ident(raw["worker"], "工作器")
-    filters, args = ["j.state='reserved'","j.deadline>?"], [now]
+    filters, args = ["j.state='reserved'", "j.deadline>?"], [now]
     if "bench" in raw:
         filters.append("j.bench=?")
         args.append(ident(raw["bench"], "联调台"))
+    # 暂停范围的新接力一律不派出；同台上其他操作的排队工作照常领取。
+    filters.append("NOT EXISTS (SELECT 1 FROM suspensions s WHERE s.bench=j.bench "
+                   "AND s.operation=j.operation AND s.recovered IS NULL)")
     target = db.execute(
         f"""SELECT j.*,b.adapter FROM jobs j JOIN benches b ON b.code=j.bench
             WHERE {' AND '.join(filters)} ORDER BY j.submitted,j.number LIMIT 1""", args,
@@ -117,8 +138,13 @@ def owned_fence(db, now, raw):
 def release_claim(db, now, raw, journal):
     object_value(raw, ("job", "generation", "worker", "fence"))
     slot = owned_fence(db, now, raw)
-    state = "reserved" if slot["attempts"] < MAX_ATTEMPTS else "failed"
-    transition(db, journal, now, slot, state, "worker_yield", slot["worker"])
+    if suspension.admission_blocked(db, slot["bench"], slot["operation"]) is not None:
+        state, reason = "suspended", "scope_suspended"
+    elif slot["attempts"] < MAX_ATTEMPTS:
+        state, reason = "reserved", "worker_yield"
+    else:
+        state, reason = "failed", "worker_yield"
+    transition(db, journal, now, slot, state, reason, slot["worker"])
     return {"job": slot["number"], "state": state, "generation": slot["attempts"]}
 
 
